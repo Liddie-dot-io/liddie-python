@@ -35,7 +35,10 @@ dev = ["ruff>=0.17.7", "mypy>=2.5.0"]
 
 [project.urls]
 Homepage = "https://liddie.io"
-Documentation = "https://docs.liddie.io"
+Documentation = "https://docs.liddie.io/sdks"
+Source = "https://github.com/Liddie-dot-io/liddie-python"
+Issues = "https://github.com/Liddie-dot-io/liddie-python/issues"
+Changelog = "https://github.com/Liddie-dot-io/liddie-python/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 packages = ["liddie"]
