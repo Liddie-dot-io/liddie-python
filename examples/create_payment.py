@@ -23,7 +23,7 @@ def main() -> int:
             currency="USDT_TRC20",  # omit to let the payer pick a coin on the checkout
             merchant_order_id=order_id,
             metadata={"orderId": order_id, "plan": "pro-monthly"},
-            invoice_callback_url="https://shop.example.com/thank-you",
+            invoice_callback_url="https://example.com/thank-you",  # must be a public HTTPS URL that resolves
             expires_in=3600,
             idempotency_key=order_id,  # a retry with the same order never creates a second invoice
         )
@@ -38,6 +38,7 @@ def main() -> int:
     print("  pay exactly: ", payment.get("amount"), payment.get("currency"))
     print("  to address:  ", payment.get("depositAddress"))
     print("  checkout:    ", payment["checkoutUrl"])
+    # Store payment["paymentId"] on your order: webhooks are matched to orders by it.
     return 0
 
 

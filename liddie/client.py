@@ -9,6 +9,7 @@ Security choices:
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import random
@@ -18,9 +19,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Literal, Mapping
+from decimal import Decimal
+from typing import Any, Literal, NoReturn
 
 from .errors import LiddieError
 
@@ -46,6 +48,12 @@ SETTLED_STATUSES = frozenset({"SWEPT", "FINISHED"})
 FAILED_STATUSES = frozenset({"EXPIRED", "CANCELLED", "FAILED"})
 
 _PAYMENT_ID_RE = re.compile(r"[0-9a-fA-F]{24}")
+_API_KEY_BODY_RE = re.compile(r"[A-Za-z0-9_-]{8,256}")
+_AMOUNT_STRING_RE = re.compile(r"[0-9]{1,12}(\.[0-9]{1,8})?")
+_MAX_FIAT_AMOUNT = Decimal("999999999999")
+# A JSON number is a double: beyond 15 significant digits it no longer holds the exact decimal.
+_MAX_SIGNIFICANT_DIGITS = 15
+_MAX_RETRIES_LIMIT = 10
 _IDEMPOTENCY_KEY_RE = re.compile(r"[\x21-\x7e]{1,255}")
 _CHECKOUT_PATH_RE = re.compile(r"/(?![/\\])[^\\\s\x00-\x1f\x7f]*")
 _RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
@@ -67,11 +75,15 @@ class _Secret:
 
     __str__ = __repr__
 
+    def __reduce__(self) -> NoReturn:
+        # pickle, copy and deepcopy would otherwise carry the key in clear.
+        raise TypeError("The API key cannot be pickled or copied")
+
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Refuse every redirect so the bearer token never leaves the Liddie origin."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]  # noqa: PLR0917
         raise urllib.error.HTTPError(req.full_url, code, "Redirects are not followed", headers, fp)
 
 
@@ -115,21 +127,31 @@ class LiddieClient:
         max_retries: int = 2,
         transport: Transport | None = None,
     ) -> None:
-        env = ENVIRONMENTS.get(environment)
+        env = ENVIRONMENTS.get(environment) if isinstance(environment, str) else None
         if env is None:
-            raise LiddieError(f'Unknown environment "{environment}" (use "sandbox" or "production")')
+            raise LiddieError('Unknown environment (use "sandbox" or "production")')
         if not isinstance(api_key, str) or not api_key.startswith(env.key_prefix):
             raise LiddieError(f"The {environment} environment needs a secret key starting with {env.key_prefix}")
-        if "\r" in api_key or "\n" in api_key:
-            raise LiddieError("The API key contains invalid characters")
+        # Secret keys are lid_test_ / lid_live_ followed by base64url characters. A strict
+        # check keeps control and non-ASCII characters (which would surface the key in
+        # transport errors) out.
+        if not _API_KEY_BODY_RE.fullmatch(api_key[len(env.key_prefix) :]):
+            raise LiddieError("The API key is malformed (check for spaces or hidden characters)")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not (0 < timeout < math.inf):
+            raise LiddieError("timeout must be a positive, finite number of seconds")
+        if isinstance(max_retries, bool) or not isinstance(max_retries, int) or not 0 <= max_retries <= _MAX_RETRIES_LIMIT:
+            raise LiddieError(f"max_retries must be an integer from 0 to {_MAX_RETRIES_LIMIT}")
         self._api_key = _Secret(api_key)
         self._env = env
-        self._timeout = timeout
-        self._max_retries = max(0, int(max_retries))
+        self._timeout = float(timeout)
+        self._max_retries = max_retries
         self._transport = transport or _default_transport
 
     def __repr__(self) -> str:
         return f"LiddieClient(environment={self._env.api_base!r})"
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError("A LiddieClient cannot be pickled or copied; create a new one from your configuration")
 
     # Payments --------------------------------------------------------------
 
@@ -156,7 +178,7 @@ class LiddieClient:
         extra ``checkoutUrl`` field with the full hosted checkout link.
         """
         key = idempotency_key if idempotency_key is not None else str(uuid.uuid4())
-        if not _IDEMPOTENCY_KEY_RE.fullmatch(key):
+        if not isinstance(key, str) or not _IDEMPOTENCY_KEY_RE.fullmatch(key):
             raise LiddieError("idempotency_key must be 1-255 printable ASCII characters without spaces")
         fields = {
             "amount": _fiat_amount(amount),
@@ -197,7 +219,17 @@ class LiddieClient:
     def simulate_payment(
         self,
         payment_id: str,
-        scenario: Literal["paid", "partial", "underpaid", "overpaid", "expire", "cancel"],
+        scenario: Literal[
+            "paid",
+            "partial",
+            "underpaid",
+            "overpaid",
+            "expire",
+            "cancel",
+            "wrong_currency",
+            "repeat_deposit",
+            "aml_flag",
+        ],
         *,
         amount: str | None = None,
         confirmations: Literal["instant", "stepped"] | None = None,
@@ -233,8 +265,9 @@ class LiddieClient:
         retry: bool = False,
     ) -> dict[str, Any]:
         url = self._env.api_base + path
-        all_headers = {
-            "Authorization": f"Bearer {self._api_key.reveal()}",
+        # The Authorization header is added inside _build_request, so no local variable
+        # of this frame (which error reporters capture) ever holds the key in clear.
+        plain_headers = {
             "Accept": "application/json",
             "User-Agent": "liddie-python/0.1.0",
             **({"Content-Type": "application/json"} if body is not None else {}),
@@ -246,11 +279,14 @@ class LiddieClient:
 
         for attempt in range(attempts):
             if attempt > 0:
-                time.sleep(min(8.0, 0.5 * 2 ** (attempt - 1)) + random.uniform(0, 0.25))
-            request = urllib.request.Request(url, data=data, headers=all_headers, method=method)
+                jitter = random.uniform(0, 0.25)  # noqa: S311 (retry jitter, not a secret)
+                time.sleep(min(8.0, 0.5 * 2 ** (attempt - 1)) + jitter)
+            request = _build_request(url, data, plain_headers, method, self._api_key)
             try:
                 status, raw = self._transport(request, self._timeout)
-            except (urllib.error.URLError, TimeoutError, OSError) as err:
+            except (OSError, ValueError, http.client.HTTPException) as err:
+                # OSError covers URLError, timeouts and TLS errors; ValueError covers
+                # UnicodeError. Only the type name is kept: messages can echo request data.
                 last_error = LiddieError(f"Request to Liddie failed: {type(err).__name__}")
                 continue
             parsed = _parse_json(raw, status)
@@ -260,24 +296,56 @@ class LiddieClient:
             if status not in _RETRYABLE_STATUS:
                 break
 
-        assert last_error is not None
-        raise last_error
+        raise last_error or LiddieError("Request to Liddie failed")
+
+
+def _build_request(url: str, data: bytes | None, headers: Mapping[str, str], method: str, api_key: _Secret) -> urllib.request.Request:
+    request = urllib.request.Request(url, data=data, headers=dict(headers), method=method)  # noqa: S310 (URL is a fixed https Liddie origin)
+    request.add_header("Authorization", "Bearer " + api_key.reveal())
+    return request
 
 
 def _fiat_amount(amount: object) -> int | float:
-    """Validate a positive fiat amount and return it as a JSON number."""
+    """Validate a positive fiat amount and return it as a JSON number.
+
+    Numbers are checked through their exact decimal form and strings must be plain
+    ASCII decimals such as "49.90": no sign, exponent, underscores, whitespace or
+    non-ASCII digits. Both are limited to 12 integer digits, 8 decimals and 15
+    significant digits, so the amount sent is exactly the amount meant.
+    """
+    message = "amount must be a positive fiat amount with at most 8 decimals and 15 significant digits, for example 49.90"
     if isinstance(amount, bool):
-        raise LiddieError("amount must be a positive fiat amount")
-    try:
-        value = Decimal(str(amount)) if isinstance(amount, (int, float, str, Decimal)) else None
-    except InvalidOperation:
-        value = None
-    if value is None or not value.is_finite() or value <= 0:
-        raise LiddieError("amount must be a positive fiat amount")
-    number = float(value)
-    if not math.isfinite(number):
-        raise LiddieError("amount must be a positive fiat amount")
-    return int(value) if value == value.to_integral_value() else number
+        raise LiddieError(message)
+    if isinstance(amount, str):
+        decimal = amount
+    elif isinstance(amount, int):
+        if not 0 < amount <= _MAX_FIAT_AMOUNT:
+            raise LiddieError(message)
+        decimal = str(amount)
+    elif isinstance(amount, float):
+        if not math.isfinite(amount):
+            raise LiddieError(message)
+        decimal = repr(amount)  # the shortest form that round-trips
+    elif isinstance(amount, Decimal):
+        if not amount.is_finite():
+            raise LiddieError(message)
+        decimal = format(amount.normalize(), "f")
+    else:
+        raise LiddieError(message)
+    if not (decimal.isascii() and _AMOUNT_STRING_RE.fullmatch(decimal)):
+        raise LiddieError(message)
+    if _significant_digits(decimal) > _MAX_SIGNIFICANT_DIGITS:
+        raise LiddieError(message)
+    value = Decimal(decimal)
+    if value <= 0 or value > _MAX_FIAT_AMOUNT:
+        raise LiddieError(message)
+    return int(value) if value == value.to_integral_value() else float(value)
+
+
+def _significant_digits(decimal: str) -> int:
+    """Significant digits of a plain decimal string ("0012.50" has 3)."""
+    integer, _, fraction = decimal.partition(".")
+    return len((integer + fraction.rstrip("0")).lstrip("0"))
 
 
 def _parse_json(raw: bytes, status: int) -> Any:

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,8 +7,9 @@ name = "liddie"
 version = "0.1.0"
 description = "Official Python library for the Liddie crypto payment API. Accept Bitcoin, Ethereum, USDT, USDC and 20+ cryptocurrencies with one API call and a signed webhook."
 readme = "README.md"
-requires-python = ">=3.10"
-license = { text = "MIT" }
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Liddie", email = "support@liddie.io" }]
 dependencies = []
 keywords = [
@@ -18,12 +19,19 @@ keywords = [
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Office/Business :: Financial",
     "Typing :: Typed",
 ]
+
+[project.optional-dependencies]
+dev = ["ruff>=0.17.7", "mypy>=2.5.0"]
 
 [project.urls]
 Homepage = "https://liddie.io"
@@ -34,3 +42,21 @@ packages = ["liddie"]
 
 [tool.setuptools.package-data]
 liddie = ["py.typed"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "N", "SIM", "RUF", "PL"]
+# Guard-clause validators return early by design.
+ignore = ["PLR0911", "PLR0913", "PLR2004"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S310", "PLR0915", "N802", "RUF001", "PT009", "PT027"]
+"examples/**" = ["S104", "N802"]
+
+[tool.mypy]
+strict = true
+python_version = "3.11"
+files = ["liddie", "examples"]

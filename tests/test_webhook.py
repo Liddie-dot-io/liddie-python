@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import unittest
+from pathlib import Path
 
 from liddie import verify_webhook
 
@@ -85,6 +86,32 @@ class VerifyWebhookTest(unittest.TestCase):
         self.assertFalse(verify_webhook(BODY.decode(), headers_for(BODY), SECRET, now=NOW).ok)  # type: ignore[arg-type]
         self.assertFalse(verify_webhook(json.loads(BODY), headers_for(BODY), SECRET, now=NOW).ok)  # type: ignore[arg-type]
 
+    def test_should_take_the_event_from_the_signed_body_and_reject_a_mismatching_header(self):
+        self.assertEqual(verify_webhook(BODY, headers_for(BODY, x_liddie_event=None), SECRET, now=NOW).event, "payment.finished")
+        result = verify_webhook(BODY, headers_for(BODY, x_liddie_event="payment.confirming"), SECRET, now=NOW)
+        self.assertFalse(result.ok)
+
+    def test_should_build_the_dedupe_key_from_signed_fields_only(self):
+        a = verify_webhook(BODY, headers_for(BODY), SECRET, now=NOW)
+        b = verify_webhook(BODY, headers_for(BODY, x_liddie_delivery_id="attacker-fresh"), SECRET, now=NOW)
+        self.assertEqual(a.dedupe_key, b.dedupe_key)
+        self.assertNotEqual(a.delivery_id, b.delivery_id)
+
+    def test_should_reject_a_signed_body_without_event_or_payment_id(self):
+        body = json.dumps({"event": "payment.finished"}).encode()
+        self.assertFalse(verify_webhook(body, headers_for(body, x_liddie_sig=sign(body)), SECRET, now=NOW).ok)
+
+    def test_should_survive_hostile_header_containers_and_deep_json(self):
+        for headers in (None, 42, "x", []):
+            with self.subTest(headers=headers):
+                self.assertFalse(verify_webhook(BODY, headers, SECRET, now=NOW).ok)  # type: ignore[arg-type]
+        deep = b"[" * 100_000 + b"]" * 100_000
+        self.assertFalse(verify_webhook(deep, headers_for(deep, x_liddie_sig=sign(deep)), SECRET, now=NOW).ok)
+
+    def test_should_accept_list_valued_header_bags(self):
+        headers = {k: [v] for k, v in headers_for(BODY).items()}
+        self.assertTrue(verify_webhook(BODY, headers, SECRET, now=NOW).ok)  # type: ignore[arg-type]
+
     def test_should_reject_an_empty_secret(self):
         self.assertFalse(verify_webhook(BODY, headers_for(BODY), "", now=NOW).ok)
 
@@ -93,11 +120,8 @@ class VerifyWebhookTest(unittest.TestCase):
         self.assertFalse(verify_webhook(body, headers_for(body, x_liddie_sig=sign(body)), SECRET, now=NOW).ok)
 
 
-
 class ReferenceVectorTest(unittest.TestCase):
     def test_should_accept_the_delivery_signed_by_the_liddie_backend(self):
-        from pathlib import Path
-
         vector = json.loads((Path(__file__).parent / "fixtures" / "reference-webhook.json").read_text(encoding="utf-8"))
         headers = {"x-liddie-sig": vector["signature"], "x-liddie-timestamp": vector["timestamp"], "x-liddie-delivery-id": "ref:1"}
         result = verify_webhook(vector["body"].encode("utf-8"), headers, vector["secret"], now=int(vector["timestamp"]))

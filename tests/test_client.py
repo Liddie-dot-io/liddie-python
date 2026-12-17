@@ -1,5 +1,8 @@
+import copy
 import json
+import pickle
 import threading
+import traceback
 import unittest
 import urllib.request
 from decimal import Decimal
@@ -42,7 +45,7 @@ def make_client(transport, **extra):
 class ConstructionTest(unittest.TestCase):
     def test_should_refuse_a_key_of_the_other_environment(self):
         with self.assertRaises(LiddieError):
-            LiddieClient("lid_live_x")
+            LiddieClient("lid_live_0123456789abcdef")
         with self.assertRaises(LiddieError):
             LiddieClient(KEY, "production")
 
@@ -52,9 +55,47 @@ class ConstructionTest(unittest.TestCase):
         with self.assertRaises(LiddieError):
             LiddieClient(None)  # type: ignore[arg-type]
 
+    def test_should_refuse_a_timeout_or_retry_count_that_would_disable_a_safeguard(self):
+        for extra in (
+            {"timeout": None},
+            {"timeout": 0},
+            {"timeout": float("inf")},
+            {"timeout": True},
+            {"max_retries": -1},
+            {"max_retries": 11},
+            {"max_retries": 1.5},
+            {"max_retries": True},
+        ):
+            with self.subTest(extra=extra), self.assertRaises(LiddieError):
+                LiddieClient(KEY, **extra)  # type: ignore[arg-type]
+
+    def test_should_refuse_to_pickle_or_copy_the_key(self):
+        client = LiddieClient(KEY)
+        for clone in (pickle.dumps, copy.copy, copy.deepcopy):
+            with self.subTest(clone=clone.__name__), self.assertRaises(TypeError):
+                clone(client)
+        with self.assertRaises(TypeError):
+            pickle.dumps(client._api_key)
+
     def test_should_refuse_a_key_with_a_line_break(self):
         with self.assertRaises(LiddieError):
             LiddieClient(KEY + "\r\nX-Evil: 1")
+
+    def test_should_refuse_keys_with_hidden_characters(self):
+        for bad in (KEY + "\x00", KEY + "\x0b", KEY + "\x7f", KEY + " ", KEY + "\u200b", KEY + "ü", "lid_test_", "lid_test_short"):
+            with self.subTest(bad=bad), self.assertRaises(LiddieError):
+                LiddieClient(bad)
+
+    def test_should_keep_the_key_out_of_traceback_frame_locals(self):
+        transport = FakeTransport((503, {"error": "down"}))
+        try:
+            make_client(transport).get_payment(PAYMENT_ID)
+        except LiddieError as err:
+            for frame, _ in traceback.walk_tb(err.__traceback__):
+                for name, value in frame.f_locals.items():
+                    self.assertNotIn(KEY, repr(value), f"{frame.f_code.co_name}.{name}")
+        else:
+            self.fail("no error raised")
 
     def test_should_never_reveal_the_key(self):
         client = make_client(FakeTransport())
@@ -79,7 +120,7 @@ class CreatePaymentTest(unittest.TestCase):
 
     def test_should_use_production_origins_with_a_live_key(self):
         transport = FakeTransport((201, {"paymentId": PAYMENT_ID, "invoiceUrl": "/i/abc123"}))
-        payment = LiddieClient("lid_live_x", "production", transport=transport).create_payment(10)
+        payment = LiddieClient("lid_live_0123456789abcdef", "production", transport=transport).create_payment(10)
         self.assertEqual(transport.requests[0].full_url, "https://api.liddie.io/api/v1/payments")
         self.assertEqual(payment["checkoutUrl"], "https://dash.liddie.io/i/abc123")
 
@@ -91,7 +132,9 @@ class CreatePaymentTest(unittest.TestCase):
         self.assertEqual(transport.json_body(1)["amount"], 49.9)
 
     def test_should_reuse_the_generated_idempotency_key_on_retry(self):
-        transport = FakeTransport((503, {"ok": False, "error": {"code": "SWEEP_COST_UNPRICED", "message": "retry"}}), (201, {"paymentId": PAYMENT_ID}))
+        transport = FakeTransport(
+            (503, {"ok": False, "error": {"code": "SWEEP_COST_UNPRICED", "message": "retry"}}), (201, {"paymentId": PAYMENT_ID})
+        )
         with mock.patch("liddie.client.time.sleep"):
             make_client(transport, max_retries=1).create_payment(10)
         first, second = (r.get_header("Idempotency-key") for r in transport.requests)
@@ -100,10 +143,40 @@ class CreatePaymentTest(unittest.TestCase):
 
     def test_should_reject_invalid_amounts_before_any_request(self):
         transport = FakeTransport()
-        for amount in (0, -1, "abc", float("nan"), float("inf"), None, True, "1e400", Decimal("-0.01")):
-            with self.subTest(amount=amount):
-                with self.assertRaises(LiddieError):
-                    make_client(transport).create_payment(amount)  # type: ignore[arg-type]
+        for amount in (
+            0,
+            -1,
+            "abc",
+            float("nan"),
+            float("inf"),
+            None,
+            True,
+            "1e400",
+            Decimal("-0.01"),
+            "1e2",
+            "5_000",
+            " 5",
+            "٥",
+            "99999999999.99999999",
+            "123456789012.12345678",
+            49.123456789,
+            1e-7,
+            1e21,
+            10**5000,
+            Decimal("49.123456789"),
+            Decimal("NaN"),
+            0.1 + 0.2,
+            "-5",
+            ".5",
+            "19.999999999",
+            "1234567890123",
+            1e13,
+            "0.00",
+            [],
+            Decimal("1e-999999"),
+        ):
+            with self.subTest(amount=amount), self.assertRaises(LiddieError):
+                make_client(transport).create_payment(amount)  # type: ignore[arg-type]
         self.assertEqual(transport.requests, [])
 
     def test_should_reject_an_idempotency_key_with_spaces(self):
@@ -115,9 +188,8 @@ class ReadAndErrorTest(unittest.TestCase):
     def test_should_refuse_payment_ids_that_are_not_24_hex(self):
         transport = FakeTransport()
         for bad in ("../api-keys", PAYMENT_ID + "/cancel", "", "x" * 24, 42, PAYMENT_ID + "\n"):
-            with self.subTest(bad=bad):
-                with self.assertRaises(LiddieError):
-                    make_client(transport).get_payment(bad)  # type: ignore[arg-type]
+            with self.subTest(bad=bad), self.assertRaises(LiddieError):
+                make_client(transport).get_payment(bad)  # type: ignore[arg-type]
         self.assertEqual(transport.requests, [])
 
     def test_should_map_the_legacy_error_shape(self):
@@ -158,7 +230,7 @@ class ReadAndErrorTest(unittest.TestCase):
 
     def test_should_refuse_simulation_in_production(self):
         with self.assertRaises(LiddieError):
-            LiddieClient("lid_live_x", "production", transport=FakeTransport()).simulate_payment(PAYMENT_ID, "paid")
+            LiddieClient("lid_live_0123456789abcdef", "production", transport=FakeTransport()).simulate_payment(PAYMENT_ID, "paid")
 
     def test_should_only_build_same_origin_checkout_links(self):
         client = make_client(FakeTransport())
@@ -169,7 +241,7 @@ class ReadAndErrorTest(unittest.TestCase):
 
 
 class _Handler(BaseHTTPRequestHandler):
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         if self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/captured")
