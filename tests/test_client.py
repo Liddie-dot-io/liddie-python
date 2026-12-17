@@ -175,7 +175,7 @@ class CreatePaymentTest(unittest.TestCase):
             [],
             Decimal("1e-999999"),
         ):
-            with self.subTest(amount=amount), self.assertRaises(LiddieError):
+            with self.subTest(amount=_label(amount)), self.assertRaises(LiddieError):
                 make_client(transport).create_payment(amount)  # type: ignore[arg-type]
         self.assertEqual(transport.requests, [])
 
@@ -287,6 +287,13 @@ class RealTransportTest(unittest.TestCase):
         status, _ = self._request("/redirect")
         self.assertEqual(status, 302)
         self.assertEqual(self.server.captured, [])
+
+
+def _label(value: object) -> str:
+    """A subTest label that never fails: repr of a huge int raises ValueError."""
+    if isinstance(value, int) and value.bit_length() > 64:
+        return f"<int of {value.bit_length()} bits>"
+    return repr(value)
 
 
 if __name__ == "__main__":
