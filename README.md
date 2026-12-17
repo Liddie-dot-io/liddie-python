@@ -13,10 +13,8 @@ Requires Python 3.11 or later. Tested on Python 3.11 to 3.15.
 ## Install
 
 ```bash
-pip install "git+https://github.com/Liddie-dot-io/liddie-python"
+pip install liddie
 ```
-
-The package installs as `liddie`. It is not on PyPI yet.
 
 ## Quickstart
 
