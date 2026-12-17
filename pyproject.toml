@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "Liddie", email = "support@liddie.io" }]
+authors = [{ name = "Liddie", email = "office@liddie.io" }]
 dependencies = []
 keywords = [
     "liddie", "crypto payments", "cryptocurrency", "payment gateway", "crypto payment gateway",
