@@ -51,6 +51,9 @@ _PAYMENT_ID_RE = re.compile(r"[0-9a-fA-F]{24}")
 _API_KEY_BODY_RE = re.compile(r"[A-Za-z0-9_-]{8,256}")
 _AMOUNT_STRING_RE = re.compile(r"[0-9]{1,12}(\.[0-9]{1,8})?")
 _MAX_FIAT_AMOUNT = Decimal("999999999999")
+# Integers are bounded against an int: comparing a huge int with a Decimal converts it
+# to a string in the pure-Python decimal module, which raises past 4300 digits.
+_MAX_FIAT_INTEGER = 999_999_999_999
 # A JSON number is a double: beyond 15 significant digits it no longer holds the exact decimal.
 _MAX_SIGNIFICANT_DIGITS = 15
 _MAX_RETRIES_LIMIT = 10
@@ -319,7 +322,7 @@ def _fiat_amount(amount: object) -> int | float:
     if isinstance(amount, str):
         decimal = amount
     elif isinstance(amount, int):
-        if not 0 < amount <= _MAX_FIAT_AMOUNT:
+        if not 0 < amount <= _MAX_FIAT_INTEGER:
             raise LiddieError(message)
         decimal = str(amount)
     elif isinstance(amount, float):
