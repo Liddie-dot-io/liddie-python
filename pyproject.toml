@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "liddie"
+version = "0.1.0"
+description = "Official Python library for the Liddie crypto payment API. Accept Bitcoin, Ethereum, USDT, USDC and 20+ cryptocurrencies with one API call and a signed webhook."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Liddie", email = "support@liddie.io" }]
+dependencies = []
+keywords = [
+    "liddie", "crypto payments", "cryptocurrency", "payment gateway", "crypto payment gateway",
+    "bitcoin", "ethereum", "usdt", "usdc", "stablecoin", "payments api", "webhooks", "django", "flask", "fastapi",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Office/Business :: Financial",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://liddie.io"
+Documentation = "https://docs.liddie.io"
+
+[tool.setuptools]
+packages = ["liddie"]
+
+[tool.setuptools.package-data]
+liddie = ["py.typed"]

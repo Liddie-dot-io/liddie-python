@@ -1,0 +1,7 @@
+{
+  "description": "Reference delivery signed with the Liddie backend signer (HMAC-SHA256 over \"<timestamp>.<rawBody>\"). Every SDK must accept it byte for byte.",
+  "secret": "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f",
+  "timestamp": "1800000000",
+  "signature": "e5cf6e2b6a289245617e15bfb76c28c8c62533723c6a734d00abe18b974fcaff",
+  "body": "{\"event\":\"payment.finished\",\"paymentId\":\"6a0000000000000000000001\",\"merchantOrderId\":\"SO-1042\",\"currency\":\"USDT_TRC20\",\"amount\":100,\"amountPaid\":100,\"underpaid\":false,\"status\":\"FINISHED\",\"metadata\":{\"note\":\"ünïcode ✓\"}}"
+}
